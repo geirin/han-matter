@@ -5,8 +5,11 @@ if(NOT DEFINED ENV{ESP_MATTER_PATH})
     message(FATAL_ERROR "Set ESP_MATTER_PATH to the folder where esp-matter is cloned (run export.sh in esp-matter)")
 endif()
 
-set(PROJECT_VER "0.1.0")
-set(PROJECT_VER_NUMBER 1)
+# Release version: shown in Home Assistant (Matter software version) and /info.
+# Bump by hand for a release; PROJECT_VER_NUMBER must increase for Matter OTA.
+# The exact commit of a build is in /info as "git" (written by tools/han-build.sh).
+set(PROJECT_VER "0.2.0")
+set(PROJECT_VER_NUMBER 2)
 
 set(ESP_MATTER_PATH $ENV{ESP_MATTER_PATH})
 set(MATTER_SDK_PATH ${ESP_MATTER_PATH}/connectedhomeip/connectedhomeip)

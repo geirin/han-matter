@@ -108,9 +108,12 @@ if [[ "$mode" == logs ]]; then
   echo "==> Log from $device:$LOG_PORT (Ctrl+C to stop; reconnects after a restart)"
   trap 'echo; exit 0' INT
   while true; do
-    # the token is the first line; then keep stdin open so nc keeps the connection
-    { printf '%s\n' "$NET_TOKEN"; sleep 86400; } | nc "$device" "$LOG_PORT" || true
-    echo "--- disconnected, reconnecting in 3 s ---"
+    # The token is the first line; then keep stdin open so nc keeps the connection.
+    # A restarting device does not close the connection, so nc would wait forever on a
+    # dead socket. The device logs at least once a minute ("Last minute: ..."), so give
+    # up after 90 s of silence and connect again.
+    { printf '%s\n' "$NET_TOKEN"; sleep 86400; } | nc -w 90 "$device" "$LOG_PORT" || true
+    echo "--- disconnected or silent for 90 s, reconnecting in 3 s ---"
     sleep 3
   done
 fi
@@ -122,6 +125,14 @@ fi
 
 # --- skip when nothing changed since the last upload ------------------------------------------
 state_file="$LOCAL_OUT/.last-upload-$board"
+# Git version of this build, shown in /info as "git". Only net_tools.cpp includes it,
+# so a new commit does not rebuild anything else.
+if [[ "$mode" == build || "$mode" == ota || "$mode" == usb ]]; then
+  git_ver=$(git -C "$LOCAL_DIR" describe --always --tags --dirty 2>/dev/null || echo unknown)
+  info_h="$FW/main/build_info.h"
+  line="#define HAN_GIT_VERSION \"$git_ver\""
+  [[ -f "$info_h" && "$(cat "$info_h")" == "$line" ]] || echo "$line" > "$info_h"
+fi
 source_hash() {
   {
     printf '%s\n' "$board" "$NET_TOKEN"
@@ -225,7 +236,7 @@ case "$mode" in
           ok=0; [[ "$(json_str version "$info")" == "$new_version" && "$(json_str built "$info")" == "$new_built" ]] && ok=1
         fi
         if [[ $ok -eq 1 ]]; then
-          echo "==> OK: the device runs the uploaded image ($new_version, built $new_built, ${part:-?})"
+          echo "==> OK: the device runs the uploaded image ($new_version, git $(json_str git "$info"), ${part:-?})"
           echo "    It is marked valid once it is attached to Thread; otherwise it rolls back after 5 minutes."
           exit 0
         fi

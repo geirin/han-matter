@@ -18,3 +18,5 @@ firmware/test/test_parser
 firmware/test/test_edge
 # OTA signing key (firmware/sdkconfig.defaults, "Signed updates")
 firmware/keys/
+# git version, written by tools/han-build.sh
+firmware/main/build_info.h

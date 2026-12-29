@@ -194,6 +194,14 @@ static bool http_token_ok(httpd_req_t *req)
     return false;
 }
 
+// Written by tools/han-build.sh (git describe). Missing in a manual build.
+#if __has_include("build_info.h")
+#include "build_info.h"
+#endif
+#ifndef HAN_GIT_VERSION
+#define HAN_GIT_VERSION "unknown"
+#endif
+
 static esp_err_t info_get(httpd_req_t *req)
 {
     if (!http_token_ok(req)) return ESP_FAIL;
@@ -207,11 +215,11 @@ static esp_err_t info_get(httpd_req_t *req)
     for (int i = 0; i < 32; i++) snprintf(sha + 2 * i, 3, "%02x", app->app_elf_sha256[i]);
     char body[900];
     const int n = snprintf(body, sizeof(body),
-        "{\"project\":\"%s\",\"version\":\"%s\",\"idf\":\"%s\",\"built\":\"%s %s\",\"partition\":\"%s\","
+        "{\"project\":\"%s\",\"version\":\"%s\",\"git\":\"%s\",\"idf\":\"%s\",\"built\":\"%s %s\",\"partition\":\"%s\","
         "\"elf_sha256\":\"%s\","
         "\"uptime_s\":%lld,\"reset_reason\":%d,\"free_heap\":%u,\"min_free_heap\":%u,"
         "\"addresses\":[%s]}\n",
-        app->project_name, app->version, app->idf_ver, app->date, app->time, running ? running->label : "?", sha,
+        app->project_name, app->version, HAN_GIT_VERSION, app->idf_ver, app->date, app->time, running ? running->label : "?", sha,
         esp_timer_get_time() / 1000000, (int)esp_reset_reason(), (unsigned)esp_get_free_heap_size(),
         (unsigned)esp_get_minimum_free_heap_size(), addrs);
     httpd_resp_set_type(req, "application/json");
