@@ -108,11 +108,29 @@ if [[ "$mode" == logs ]]; then
   echo "==> Log from $device:$LOG_PORT (Ctrl+C to stop; reconnects after a restart)"
   trap 'echo; exit 0' INT
   while true; do
-    # The token is the first line; then keep stdin open so nc keeps the connection.
-    # A restarting device does not close the connection, so nc would wait forever on a
-    # dead socket. The device logs at least once a minute ("Last minute: ..."), so give
-    # up after 90 s of silence and connect again.
-    { printf '%s\n' "$NET_TOKEN"; sleep 86400; } | nc -w 90 "$device" "$LOG_PORT" || true
+    # A restarting device never closes the old connection, and nc (macOS) waits forever
+    # on the dead socket, -w or not. The device logs at least once a minute ("Last
+    # minute: ..."), so a small Python client gives up after 90 s of silence instead.
+    rc=0
+    python3 - "$device" "$LOG_PORT" "$NET_TOKEN" <<'PY' || rc=$?
+import socket, sys
+host, port, token = sys.argv[1], int(sys.argv[2]), sys.argv[3]
+try:
+    s = socket.create_connection((host, port), timeout=15)
+    s.sendall((token + "\n").encode())
+    s.settimeout(90)
+    while True:
+        data = s.recv(4096)
+        if not data:
+            break
+        sys.stdout.buffer.write(data)
+        sys.stdout.buffer.flush()
+except KeyboardInterrupt:
+    sys.exit(130)
+except OSError as e:
+    print(f"--- {e} ---")
+PY
+    [[ $rc -eq 130 ]] && { echo; exit 0; }
     echo "--- disconnected or silent for 90 s, reconnecting in 3 s ---"
     sleep 3
   done
