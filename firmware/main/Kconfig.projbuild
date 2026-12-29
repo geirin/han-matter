@@ -1,0 +1,115 @@
+menu "HAN reader"
+
+    config HAN_UART_RX_GPIO
+        int "GPIO for HAN data (TX from the M-Bus module)"
+        default 17
+        help
+            The ESP32-C6 pin the TX output of the TSS721 module is connected to.
+            On the Beetle ESP32-C6, GPIO17 is labelled RX. On the HAN reader PCB
+            rev B (XIAO ESP32-C6) it is GPIO18 (D10).
+
+    config HAN_UART_BAUD
+        int "Baud rate"
+        default 2400
+        help
+            Norwegian HAN ports (HAN-NVE) use 2400 baud.
+
+    choice HAN_PARITY
+        prompt "Parity"
+        default HAN_PARITY_EVEN
+        help
+            Aidon and Kaifa send 8E1. Kamstrup, and Aidon with a Rejlers/Politerm module, send 8N1.
+
+        config HAN_PARITY_EVEN
+            bool "8E1 (Aidon, Kaifa)"
+        config HAN_PARITY_NONE
+            bool "8N1 (Kamstrup, Aidon with Rejlers module)"
+    endchoice
+
+    config HAN_UART_INVERT
+        bool "Invert the RX signal"
+        default n
+        help
+            Enable if your M-Bus module outputs an inverted signal (the log only
+            shows "bad HCS"/"missing 0x7E" even though the HAN port is enabled).
+
+    config HAN_PHASE_ENDPOINTS
+        bool "Separate endpoints for L1, L2 and L3"
+        default y
+        help
+            Gives voltage and current per phase in Home Assistant. Disable for
+            total power and energy only.
+
+    config HAN_LOG_EVERY_FRAME
+        bool "Log every HAN frame"
+        default n
+        help
+            Log the power from every frame (every 2.5 s) instead of only the
+            frames with voltage and current (every 10 s). For troubleshooting.
+
+    config HAN_LED_GPIO
+        int "GPIO for an LED that blinks on each valid frame (-1 = off)"
+        default 15
+        help
+            The Beetle ESP32-C6 has a built-in LED on GPIO15. Set to -1 when the
+            device runs on power from the HAN port, to save a few milliamperes.
+
+    config HAN_THREAD_TX_POWER
+        int "Thread transmit power (dBm)"
+        range -15 20
+        default 20
+        help
+            Transmit power for the 802.15.4 radio. 20 dBm (full power) draws about
+            350 mA for each transmission. Lower values cut the current peaks a lot,
+            at the cost of range. Check the link quality in Home Assistant after
+            changing it.
+
+    choice HAN_XIAO_ANTENNA
+        prompt "XIAO ESP32-C6 antenna"
+        default HAN_XIAO_ANTENNA_NONE
+        help
+            The XIAO ESP32-C6 has an RF switch between the built-in antenna and the
+            U.FL connector: GPIO3 low enables the switch, GPIO14 selects the antenna.
+            Leave at "Not a XIAO" on other boards, where those pins may be used.
+
+        config HAN_XIAO_ANTENNA_NONE
+            bool "Not a XIAO (do not touch GPIO3/GPIO14)"
+        config HAN_XIAO_ANTENNA_INTERNAL
+            bool "Built-in antenna"
+        config HAN_XIAO_ANTENNA_EXTERNAL
+            bool "External antenna (U.FL)"
+    endchoice
+
+    config HAN_NET_TOOLS
+        bool "Log and firmware update over the network"
+        default y
+        help
+            A TCP log server and an HTTP server for /info and /ota, reachable over
+            Thread (IPv6). See main/net_tools.h and tools/han-build.sh.
+
+    config HAN_LOG_PORT
+        int "TCP port for the network log"
+        default 2323
+        depends on HAN_NET_TOOLS
+
+    config HAN_OTA_PORT
+        int "HTTP port for /info and /ota"
+        default 8070
+        depends on HAN_NET_TOOLS
+
+    config HAN_NET_TOKEN
+        string "Token for the network log, /info and /ota (empty = all disabled)"
+        default ""
+        depends on HAN_NET_TOOLS
+        help
+            The log client sends it as its first line; HTTP requests send it in the
+            X-Token header. Set it in a local defaults file that is not committed
+            (tools/han-build.sh does this from NET_TOKEN in tools/han-build.local).
+
+    config HAN_RESET_BUTTON_GPIO
+        int "GPIO for the factory reset button (hold 5 s)"
+        default 9
+        help
+            The BOOT button on the Beetle ESP32-C6 is GPIO9.
+
+endmenu

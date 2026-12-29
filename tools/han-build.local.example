@@ -1,0 +1,15 @@
+# Copy to tools/han-build.local and adjust. Read by tools/han-build.sh; ignored by git.
+BUILDER="user@buildhost"
+REMOTE_DIR="han-matter"
+LOCAL_OUT="$HOME/build/han-matter"
+# Flash over USB on another machine (empty = USB on this Mac):
+# USB_HOST="user@pi.local"
+# USB_HOST_PORT="/dev/ttyACM0"
+# USB_HOST_ESPTOOL="~/esptool/bin/esptool"
+# USB_HOST_TMUX="han"
+# Token for the network log, /info and /ota (openssl rand -hex 16). Built into the firmware.
+NET_TOKEN=""
+# Device addresses for --ota/--logs/--info, per board: the IPv6 address routable from the
+# local network (OMR prefix), shown in Home Assistant (Matter Server) or in the device log:
+# DEVICE_beetle="fd12:3456:789a:1:...."
+# DEVICE_xiao_revb=""

@@ -1,0 +1,8 @@
+# HAN reader PCB rev B: Seeed XIAO ESP32-C6, powered from the HAN port.
+# Used together with ../sdkconfig.defaults (see tools/han-build.sh).
+CONFIG_HAN_UART_RX_GPIO=18
+# LED off: saves a few mA on the HAN power budget
+CONFIG_HAN_LED_GPIO=-1
+CONFIG_HAN_XIAO_ANTENNA_INTERNAL=y
+# 20 dBm draws about 350 mA per transmission, too much for the HAN power budget
+CONFIG_HAN_THREAD_TX_POWER=10

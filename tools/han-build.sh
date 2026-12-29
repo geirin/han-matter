@@ -1,0 +1,231 @@
+#!/usr/bin/env bash
+# Build the HAN reader firmware on a Linux build host, and flash or update it from this Mac.
+#
+#   tools/han-build.sh [options] [board]
+#
+#   board           file in firmware/boards/ without .defaults (default: beetle)
+#   -b, --build     sync and build only (default)
+#   -u, --usb       build, fetch the image and flash over USB (on this Mac, or on USB_HOST)
+#   -o, --ota       build and update over the network (Thread), no USB
+#   -l, --logs      show the device log over the network, no build
+#   -i, --info      show version, uptime and addresses from the device, no build
+#   -d, --device H  device address for --ota/--logs/--info (default: DEVICE_<board> in han-build.local)
+#   -f, --force     flash/update even if nothing changed since the last upload
+#   -e, --erase     with --usb: erase the whole flash first (wipes the Matter pairing)
+#   -p, --port DEV  serial port (default: the only /dev/cu.usbmodem*, or USB_HOST_PORT)
+#
+# The configuration is sdkconfig.defaults + boards/<board>.defaults + the OTA token, and the
+# sdkconfig is regenerated from them when they change: change settings in those files, not in
+# menuconfig. Each board has its own build directory (build-<board>) on the build host.
+#
+# --ota and --usb are skipped when firmware/ and the options are unchanged since the last
+# successful upload of the same board (use -f).
+#
+# --usb writes the bootloader, partition table and app (flash_args). NVS is not touched, so the
+# Matter pairing survives; --erase wipes it. The first flash after enabling app rollback must be
+# over USB, because OTA does not update the bootloader.
+#
+# --ota, --logs and --info (token required) talk to the device directly from this Mac over IPv6
+# (through the Thread border router). The build host does not need to reach the device.
+set -euo pipefail
+
+# --- settings ------------------------------------------------------------------------------
+# Defaults. Put your own values in tools/han-build.local (same variable names); that file is
+# ignored by git, so host names, addresses and the token stay out of the repository.
+BUILDER="user@buildhost"
+REMOTE_DIR="han-matter"                               # firmware dir on the build host (relative to ~)
+REMOTE_ENV=". ~/esp/esp-idf/export.sh >/dev/null && . ~/esp/esp-matter/export.sh >/dev/null"
+LOCAL_DIR="$(cd "$(dirname "$0")/.." && pwd)"         # this repository
+LOCAL_OUT="$HOME/build/han-matter"                           # where the images are copied
+BAUD=460800
+USB_HOST=""                                           # empty = USB on this Mac, else e.g. user@pi.local
+USB_HOST_DIR="han-build"                              # on USB_HOST, relative to ~
+USB_HOST_PORT="/dev/ttyACM0"
+# shellcheck disable=SC2088  # expanded on USB_HOST, not here
+USB_HOST_ESPTOOL="~/esptool/bin/esptool"
+USB_HOST_TMUX=""                                      # tmux session with a serial log to stop/restart
+NET_TOKEN=""                                          # openssl rand -hex 16 (log, /info and /ota)
+LOG_PORT=2323
+OTA_PORT=8070
+LOCAL_SETTINGS="$(dirname "$0")/han-build.local"
+# shellcheck source=/dev/null
+[[ -f "$LOCAL_SETTINGS" ]] && source "$LOCAL_SETTINGS"
+[[ -z "$NET_TOKEN" && -n "${OTA_TOKEN:-}" ]] && NET_TOKEN="$OTA_TOKEN"   # older name
+# -------------------------------------------------------------------------------------------
+
+mode=build
+erase=0
+port=""
+device=""
+force=0
+board="beetle"
+
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    -b|--build) mode=build ;;
+    -u|--usb)   mode=usb ;;
+    -o|--ota)   mode=ota ;;
+    -l|--logs)  mode=logs ;;
+    -i|--info)  mode=info ;;
+    -e|--erase) erase=1 ;;
+    -p|--port)  port="$2"; shift ;;
+    -d|--device) device="$2"; shift ;;
+    -f|--force) force=1 ;;
+    -h|--help)  sed -n '2,29p' "$0"; exit 0 ;;
+    -*) echo "Unknown option: $1" >&2; exit 1 ;;
+    *)  board="${1%.defaults}" ;;
+  esac
+  shift
+done
+
+FW="$LOCAL_DIR/firmware"
+[[ -f "$FW/boards/$board.defaults" ]] || { echo "Not found: firmware/boards/$board.defaults" >&2; exit 1; }
+OUT="$LOCAL_OUT/$board"
+BUILD="build-$board"
+
+if [[ -z "$device" ]]; then
+  var="DEVICE_${board//-/_}"
+  device="${!var:-}"
+fi
+url_host() {  # IPv6 literals need brackets in URLs
+  if [[ "$device" == *:* ]]; then echo "[$device]"; else echo "$device"; fi
+}
+need_device() {
+  [[ -n "$device" ]] && return
+  echo "No device address. Set DEVICE_${board//-/_} in tools/han-build.local or use -d." >&2
+  echo "Use the device's fd.. address that is not inside the Thread mesh prefix: from Home Assistant" >&2
+  echo "(Matter Server), or from the log line 'Thread addresses ...' after joining Thread." >&2
+  exit 1
+}
+
+# --- modes that do not build ------------------------------------------------------------------
+if [[ "$mode" == logs ]]; then
+  need_device
+  [[ -n "$NET_TOKEN" ]] || { echo "NET_TOKEN is not set in tools/han-build.local" >&2; exit 1; }
+  echo "==> Log from $device:$LOG_PORT (Ctrl+C to stop; reconnects after a restart)"
+  trap 'echo; exit 0' INT
+  while true; do
+    # the token is the first line; then keep stdin open so nc keeps the connection
+    { printf '%s\n' "$NET_TOKEN"; sleep 86400; } | nc "$device" "$LOG_PORT" || true
+    echo "--- disconnected, reconnecting in 3 s ---"
+    sleep 3
+  done
+fi
+if [[ "$mode" == info ]]; then
+  need_device
+  curl -sS --max-time 20 -H "X-Token: $NET_TOKEN" "http://$(url_host):$OTA_PORT/info"
+  exit 0
+fi
+
+# --- skip when nothing changed since the last upload ------------------------------------------
+state_file="$LOCAL_OUT/.last-upload-$board"
+source_hash() {
+  {
+    printf '%s\n' "$board" "$NET_TOKEN"
+    (cd "$FW" && find . -type f -not -path './build*' -not -path './managed_components/*' \
+       -not -name 'sdkconfig' -not -name 'sdkconfig.old' -not -name '.DS_Store' | LC_ALL=C sort | xargs shasum)
+  } | shasum | cut -d' ' -f1
+}
+if [[ "$mode" == ota || "$mode" == usb ]]; then
+  current_hash=$(source_hash)
+  if [[ $force -eq 0 && -f "$state_file" && "$(cat "$state_file")" == "$current_hash" ]]; then
+    echo "Nothing changed since the last upload of $board; not building. Use -f to force, -l for logs."
+    exit 0
+  fi
+fi
+mark_uploaded() { mkdir -p "$LOCAL_OUT"; echo "$current_hash" > "$state_file"; }
+
+# --- sync and build ---------------------------------------------------------------------------
+echo "==> Sync firmware/ to $BUILDER:$REMOTE_DIR"
+rsync -a --exclude '/build*/' --exclude '/managed_components/' --exclude '/sdkconfig' --exclude '/sdkconfig.old' \
+  --exclude '.DS_Store' "$FW/" "$BUILDER:$REMOTE_DIR/"
+
+echo "==> Build $board"
+# The token goes into a defaults file in the board's build directory on the build host only.
+# The sdkconfig is regenerated whenever the defaults (or the token) change.
+ssh "$BUILDER" bash -s -- "$REMOTE_DIR" "$BUILD" "$board" "$NET_TOKEN" <<'REMOTE'
+set -euo pipefail
+dir=$1; build=$2; board=$3; token=$4
+cd ~/"$dir"
+mkdir -p "$build"
+printf 'CONFIG_HAN_NET_TOKEN="%s"\n' "$token" > "$build/sdkconfig.local"
+defaults="sdkconfig.defaults;boards/$board.defaults;$build/sdkconfig.local"
+hash=$(cat sdkconfig.defaults "boards/$board.defaults" "$build/sdkconfig.local" | sha1sum | cut -d' ' -f1)
+if [[ ! -f "$build/sdkconfig" || "$(cat "$build/.defaults-hash" 2>/dev/null)" != "$hash" ]]; then
+  echo "    (configuration changed: regenerating $build/sdkconfig)"
+  rm -f "$build/sdkconfig"
+fi
+REMOTE
+ssh "$BUILDER" "$REMOTE_ENV && cd ~/$REMOTE_DIR && idf.py -B $BUILD -D SDKCONFIG=$BUILD/sdkconfig \
+  -D SDKCONFIG_DEFAULTS='sdkconfig.defaults;boards/$board.defaults;$BUILD/sdkconfig.local' build && \
+  cat sdkconfig.defaults boards/$board.defaults $BUILD/sdkconfig.local | sha1sum | cut -d' ' -f1 > $BUILD/.defaults-hash"
+
+[[ "$mode" == build ]] && { echo "==> Built $board"; exit 0; }
+
+echo "==> Fetch the image to $OUT"
+mkdir -p "$OUT"
+rsync -aR "$BUILDER:$REMOTE_DIR/$BUILD/./"{flash_args,han-matter.bin,ota_data_initial.bin,bootloader/bootloader.bin,partition_table/partition-table.bin} "$OUT/"
+
+case "$mode" in
+  ota)
+    need_device
+    [[ -n "$NET_TOKEN" ]] || { echo "NET_TOKEN is not set in tools/han-build.local" >&2; exit 1; }
+    size=$(wc -c < "$OUT/han-matter.bin" | tr -d ' ')
+    echo "==> Update $device over the network ($((size / 1024)) kB; Thread is slow, this takes minutes)"
+    curl --fail-with-body -sS --max-time 1800 -H "X-Token: $NET_TOKEN" \
+      -H 'Content-Type: application/octet-stream' --data-binary "@$OUT/han-matter.bin" \
+      "http://$(url_host):$OTA_PORT/ota"
+    mark_uploaded
+    echo "==> Waiting for the device to come back"
+    for _ in $(seq 1 40); do
+      sleep 5
+      if info=$(curl -sS --fail --max-time 5 -H "X-Token: $NET_TOKEN" "http://$(url_host):$OTA_PORT/info" 2>/dev/null); then
+        echo "$info"
+        exit 0
+      fi
+    done
+    echo "No answer after 200 s. Check the log (-l). A failed new image rolls back after 5 minutes." >&2
+    exit 1
+    ;;
+  usb)
+    if [[ -n "$USB_HOST" ]]; then
+      [[ -n "$port" ]] || port="$USB_HOST_PORT"
+      echo "==> Copy to $USB_HOST:$USB_HOST_DIR/$board"
+      rsync -a "$OUT/" "$USB_HOST:$USB_HOST_DIR/$board/"
+      has_log=0
+      if [[ -n "$USB_HOST_TMUX" ]] && ssh "$USB_HOST" "tmux has-session -t $USB_HOST_TMUX 2>/dev/null"; then
+        has_log=1
+        ssh "$USB_HOST" "tmux send-keys -t $USB_HOST_TMUX C-c"
+      fi
+      if [[ $erase -eq 1 ]]; then
+        echo "==> Erase flash on $USB_HOST:$port"
+        ssh "$USB_HOST" "$USB_HOST_ESPTOOL --chip esp32c6 -p $port erase_flash"
+      fi
+      echo "==> Flash $USB_HOST:$port"
+      ssh "$USB_HOST" "cd $USB_HOST_DIR/$board && $USB_HOST_ESPTOOL --chip esp32c6 -p $port -b $BAUD write_flash @flash_args"
+      mark_uploaded
+      if [[ $has_log -eq 1 ]]; then
+        sleep 2
+        # ~/han-log.sh is the timestamped serial log loop (see README); else repeat the last command
+        ssh "$USB_HOST" "if [ -x ~/han-log.sh ]; then tmux send-keys -t $USB_HOST_TMUX '~/han-log.sh' Enter; \
+          else tmux send-keys -t $USB_HOST_TMUX Up Enter; fi"
+        echo "==> Serial log restarted in tmux session '$USB_HOST_TMUX' on $USB_HOST"
+      fi
+    else
+      if [[ -z "$port" ]]; then
+        ports=(/dev/cu.usbmodem*)
+        [[ -e "${ports[0]}" ]] || { echo "No /dev/cu.usbmodem* found; is the board connected?" >&2; exit 1; }
+        [[ ${#ports[@]} -eq 1 ]] || { echo "Several ports: ${ports[*]} - use --port" >&2; exit 1; }
+        port="${ports[0]}"
+      fi
+      if [[ $erase -eq 1 ]]; then
+        echo "==> Erase flash on $port"
+        python3 -m esptool -p "$port" erase_flash
+      fi
+      echo "==> Flash $port"
+      (cd "$OUT" && python3 -m esptool --chip esp32c6 -p "$port" -b "$BAUD" write_flash @flash_args)
+      mark_uploaded
+      echo "==> Done. Log over USB: python3 -m serial.tools.miniterm --raw --exit-char 24 $port 115200"
+    fi
+    ;;
+esac

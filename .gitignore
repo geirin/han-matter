@@ -1,0 +1,16 @@
+# firmware build output and generated config
+firmware/build/
+firmware/managed_components/
+firmware/sdkconfig
+firmware/sdkconfig.old
+# local settings for tools/han-build.sh (host names, OTA token)
+tools/han-build.local
+# generator / CAD outputs
+hardware/scripts/out/
+hardware/**/*.drc.rpt
+*-backups/
+fp-info-cache
+*.kicad_prl
+__pycache__/
+*.log
+.DS_Store
