@@ -14,3 +14,7 @@ fp-info-cache
 __pycache__/
 *.log
 .DS_Store
+firmware/test/test_parser
+firmware/test/test_edge
+# OTA signing key (firmware/sdkconfig.defaults, "Signed updates")
+firmware/keys/

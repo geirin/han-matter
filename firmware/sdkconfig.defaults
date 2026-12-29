@@ -158,3 +158,15 @@ CONFIG_SUPPORT_UNIT_LOCALIZATION_CLUSTER=n
 CONFIG_SUPPORT_COMMODITY_METERING_CLUSTER=n
 CONFIG_SUPPORT_COMMODITY_TARIFF_CLUSTER=n
 CONFIG_SUPPORT_PUSH_AV_STREAM_TRANSPORT_CLUSTER=n
+
+# --- Signed updates ---
+# Every app image is signed at build time (RSA-3072, Secure Boot V2 format), and
+# the running app only accepts OTA images (HTTP /ota and Matter OTA) signed with
+# the same key. Hardware Secure Boot stays off, so flashing over USB still takes
+# any image. The private key is firmware/keys/ota-signing-key.pem, which is not
+# in git: keep a backup. Without it, updates are only possible over USB.
+CONFIG_SECURE_SIGNED_APPS_NO_SECURE_BOOT=y
+CONFIG_SECURE_SIGNED_APPS_RSA_SCHEME=y
+CONFIG_SECURE_SIGNED_ON_UPDATE_NO_SECURE_BOOT=y
+CONFIG_SECURE_BOOT_BUILD_SIGNED_BINARIES=y
+CONFIG_SECURE_BOOT_SIGNING_KEY="keys/ota-signing-key.pem"

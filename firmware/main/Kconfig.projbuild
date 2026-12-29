@@ -107,7 +107,7 @@ menu "HAN reader"
             (tools/han-build.sh does this from NET_TOKEN in tools/han-build.local).
 
     config HAN_RESET_BUTTON_GPIO
-        int "GPIO for the factory reset button (hold 5 s)"
+        int "GPIO for the factory reset button, hold 5 s (-1 = none)"
         default 9
         help
             The BOOT button on the Beetle ESP32-C6 is GPIO9.

@@ -1,4 +1,5 @@
 #include "meter_endpoints.h"
+#include "energy_guard.h"
 
 #include <esp_log.h>
 #include <esp_matter_core.h>
@@ -231,6 +232,27 @@ constexpr char kNvsNamespace[] = "han";
 constexpr char kKeyImport[]    = "e_imp";
 constexpr char kKeyExport[]    = "e_exp";
 
+han::EnergyGuard gGuardImport, gGuardExport;
+
+// Runs the reading through the guard. Returns true if it may be published.
+bool energy_ok(han::EnergyGuard &g, const char *name, int64_t mwh)
+{
+    const int64_t before = g.last();
+    switch (g.check(mwh)) {
+    case han::EnergyGuard::Verdict::Accept:
+        return true;
+    case han::EnergyGuard::Verdict::Hold:
+        ESP_LOGW(TAG, "%s counter went from %.3f to %.3f kWh. Not published unless the next reading confirms it",
+                 name, before / 1e6, mwh / 1e6);
+        return false;
+    case han::EnergyGuard::Verdict::Confirmed:
+        ESP_LOGW(TAG, "%s counter change to %.3f kWh confirmed (meter replaced or reset?). Publishing it",
+                 name, mwh / 1e6);
+        return true;
+    }
+    return false;
+}
+
 bool nvs_load(const char *key, int64_t &out)
 {
     nvs_handle_t h;
@@ -376,6 +398,8 @@ esp_err_t meter_endpoints_after_start()
     int64_t importMwh = 0, exportMwh = 0;
     const bool hasImp = nvs_load(kKeyImport, importMwh);
     const bool hasExp = nvs_load(kKeyExport, exportMwh);
+    if (hasImp) gGuardImport.seed(importMwh);
+    if (hasExp) gGuardExport.seed(exportMwh);
     if (hasImp || hasExp) {
         publish_energy(hasImp, importMwh, hasExp, exportMwh);
         ESP_LOGI(TAG, "Stored energy counters: import %.3f kWh, export %.3f kWh", importMwh / 1e6, exportMwh / 1e6);
@@ -444,7 +468,8 @@ void meter_endpoints_update(const han::MeterData &d)
     }
 
     // Energy counters (list 3, once an hour)
-    const bool hasImp = d.has(F_ENERGY_IMPORT), hasExp = d.has(F_ENERGY_EXPORT);
+    const bool hasImp = d.has(F_ENERGY_IMPORT) && energy_ok(gGuardImport, "Import", d.energy_import_mwh);
+    const bool hasExp = d.has(F_ENERGY_EXPORT) && energy_ok(gGuardExport, "Export", d.energy_export_mwh);
     if (hasImp || hasExp) {
         publish_energy(hasImp, d.energy_import_mwh, hasExp, d.energy_export_mwh);
         if (hasImp) nvs_store(kKeyImport, d.energy_import_mwh);

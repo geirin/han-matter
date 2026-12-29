@@ -165,6 +165,12 @@ it is mounted, without USB (`main/net_tools.*`):
 * **Who can connect:** every device in the Thread network, and hosts on the local network that the
   border router lets through. Thread encrypts the radio traffic, but the token itself is sent in
   clear text over TCP/HTTP, so this is meant for a home network, not the internet.
+* **Signed images:** every image is signed at build time with `keys/ota-signing-key.pem`
+  (RSA-3072), and the running app rejects OTA images (from `/ota` and from Matter OTA) that are not
+  signed with the same key. The token alone is therefore not enough to install your own firmware.
+  The key is not in git: keep a backup. Without it, a device can only be updated over USB. Hardware
+  Secure Boot is off, so USB flashing still takes any image, and the bootloader does not check
+  signatures at boot. The first signed image can be installed over OTA from an unsigned version.
 * **Speed:** Thread is slow. An update of about 1.5 MB takes several minutes.
 * **Rollback:** a new image boots as "pending verify" and is marked valid once it is attached to
   Thread (or is ready for commissioning). If it crashes first, or is not attached within
@@ -228,10 +234,13 @@ one frame per line). It has been tested against the Aidon samples in the
 | File | Contents |
 |---|---|
 | `main/han_parser.*` | HDLC, DLMS and OBIS decoder. Plain C++ without ESP dependencies |
-| `main/han_uart.*` | UART reading, frame assembly, LED and timeout |
+| `main/han_uart.*` | UART reading, frame assembly, LED, timeout and restart if the task hangs |
 | `main/meter_endpoints.*` | Matter endpoints and clusters, value updates, stored energy counters |
 | `main/CHIPProjectConfig.h` | Vendor and product name, hardware version |
 | `main/net_tools.*` | Log server, `/info` and `/ota` over the network |
+| `main/energy_guard.h` | Holds back energy counter readings that go down or jump, until the next reading confirms them |
+| `main/pin_check.h` | Build-time checks of the pin settings (clashes, USB, flash and antenna pins) |
 | `main/app_main.cpp` | Startup, Thread setup, transmit power, antenna, rollback, factory reset button |
+| `keys/` | OTA signing key (not in git) |
 | `boards/` | Board-specific settings |
 | `test/` | Decoder test on a PC |

@@ -139,6 +139,14 @@ fi
 mark_uploaded() { mkdir -p "$LOCAL_OUT"; echo "$current_hash" > "$state_file"; }
 
 # --- sync and build ---------------------------------------------------------------------------
+# Images are signed (firmware/sdkconfig.defaults, "Signed updates"). The key is not in git.
+KEY="$FW/keys/ota-signing-key.pem"
+if [[ ! -f "$KEY" ]]; then
+  echo "Missing signing key $KEY. Restore it from your backup, or for a new device create one:" >&2
+  echo "  mkdir -p '$FW/keys' && openssl genrsa -out '$KEY' 3072 && chmod 600 '$KEY'" >&2
+  echo "A device running firmware signed with another key only takes updates over USB." >&2
+  exit 1
+fi
 # BUILDER empty (or "local"): build in firmware/ on this machine, no ssh or sync.
 if [[ -z "$BUILDER" || "$BUILDER" == local ]]; then
   local_build=1

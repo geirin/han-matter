@@ -112,7 +112,12 @@ bool read_value(Cursor &c, Value &v)
     switch (v.tag) {
     case T_NULL: break;
     case T_ARRAY:
-    case T_STRUCT: v.count = c.length(); break;
+    case T_STRUCT:
+        v.count = c.length();
+        // Every element takes at least one byte, so a count larger than what is left is corrupt.
+        // Fail now instead of looping over elements that cannot be there.
+        if (v.count > c.left()) c.ok = false;
+        break;
     case T_BOOL:
     case T_UINT8:
     case T_ENUM: v.numeric = true; v.num = c.u8(); break;
@@ -152,23 +157,27 @@ bool skip_value(Cursor &c, int depth = 0)
     return c.ok;
 }
 
-// value * 10^exp, rounded for negative exponents.
-int64_t scale(int64_t value, int exp)
+// out = value * 10^exp, rounded for negative exponents. Returns false (and leaves out alone)
+// if the result does not fit in an int64_t, so a corrupt or hostile frame cannot overflow.
+bool scale(int64_t value, int exp, int64_t &out)
 {
-    if (exp > 18 || exp < -18) return 0;
-    while (exp > 0) {
-        value *= 10;
-        exp--;
+    if (exp > 18 || exp < -18) return false;
+    for (; exp > 0; exp--) {
+        if (__builtin_mul_overflow(value, static_cast<int64_t>(10), &value)) return false;
     }
     if (exp < 0) {
         int64_t div = 1;
-        while (exp < 0) {
-            div *= 10;
-            exp++;
+        for (; exp < 0; exp++) div *= 10;
+        const int64_t half = div / 2;
+        int64_t rounded;
+        if (value >= 0 ? __builtin_add_overflow(value, half, &rounded)
+                       : __builtin_sub_overflow(value, half, &rounded)) {
+            return false;
         }
-        value = (value >= 0) ? (value + div / 2) / div : (value - div / 2) / div;
+        value = rounded / div;
     }
-    return value;
+    out = value;
+    return true;
 }
 
 void copy_str(char *dst, size_t cap, const Value &v)
@@ -192,8 +201,11 @@ void parse_clock(const Value &v, MeterData &out)
     out.day = b[3];
     out.hour = b[5];
     out.minute = b[6];
-    out.second = v.len > 7 ? b[7] : 0;
-    if (out.year != 0xFFFF && out.year != 0) out.fields |= F_CLOCK;
+    out.second = (v.len > 7 && b[7] != 0xFF) ? b[7] : 0;   // 0xFF = not specified
+    // Only report a clock that makes sense; a corrupt value is dropped.
+    const bool valid = out.year >= 2000 && out.year < 2100 && out.month >= 1 && out.month <= 12 &&
+                       out.day >= 1 && out.day <= 31 && out.hour < 24 && out.minute < 60 && out.second < 60;
+    if (valid) out.fields |= F_CLOCK;
 }
 
 // One register value: OBIS code, raw value and scaling (10^scaler).
@@ -225,7 +237,8 @@ void apply(const uint8_t *obis, const Value &val, int scaler, MeterData &out)
 
     // Electrical quantities (A=1, B=0/1). C = quantity, D = 7 (instantaneous) / 8 (cumulative).
     const uint8_t C = obis[2], D = obis[3];
-    const int64_t milli = scale(val.num, scaler + 3); // W->mW, V->mV, A->mA, Wh->mWh
+    int64_t milli;
+    if (!scale(val.num, scaler + 3, milli)) return;   // W->mW, V->mV, A->mA, Wh->mWh; skip if out of range
 
     if (D == 7) {
         switch (C) {
@@ -362,6 +375,29 @@ Result parse_frame(const uint8_t *f, size_t len, MeterData &out)
     return Result::Ok;
 }
 
+// As soon as the header (format, addresses, control, HCS) is complete, check the HCS. The HCS
+// covers the length field, so a corrupt length is caught after a few bytes instead of the
+// assembler waiting for up to kMax bytes and swallowing the frames that follow.
+// Returns 0 = need more bytes, 1 = header valid, -1 = invalid.
+int FrameAssembler::check_header() const
+{
+    size_t i = 3;
+    for (int addr = 0; addr < 2; addr++) {
+        size_t n = 0;
+        while (i < len_ && !(buf_[i] & 1)) {
+            if (++n > 4) return -1;                       // HDLC addresses are at most 4 bytes
+            i++;
+        }
+        if (i >= len_) return 0;
+        i++;
+    }
+    i++;                                                  // control field
+    if (i + 2 > len_) return 0;
+    if (i + 2 + 3 > expected_) return -1;                 // header + FCS + flag longer than the frame
+    const uint16_t hcs = static_cast<uint16_t>(buf_[i] | (buf_[i + 1] << 8));
+    return crc16_x25(buf_ + 1, i - 1) == hcs ? 1 : -1;
+}
+
 bool FrameAssembler::push(uint8_t b)
 {
     if (len_ == 0) {
@@ -385,10 +421,19 @@ bool FrameAssembler::push(uint8_t b)
         }
     }
     buf_[len_++] = b;
+    if (!header_ok_ && len_ > 3) {
+        const int h = check_header();
+        if (h < 0) {
+            reset();                                      // wait for the next flag
+            if (b == 0x7E) buf_[len_++] = b;              // ... which may be this byte
+            return false;
+        }
+        header_ok_ = h > 0;
+    }
     if (len_ >= 3 && len_ == expected_) {
         if (b != 0x7E) {
-            // Out of sync: start over, and use this byte if it is a flag.
-            len_ = 0;
+            // Out of sync (the byte where the closing flag should be is something else): start over.
+            reset();
             return false;
         }
         return true; // the caller reads frame() and calls next()

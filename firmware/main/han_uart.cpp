@@ -3,6 +3,7 @@
 #include <driver/gpio.h>
 #include <driver/uart.h>
 #include <esp_log.h>
+#include <esp_system.h>
 #include <esp_timer.h>
 #include <freertos/FreeRTOS.h>
 #include <freertos/task.h>
@@ -11,6 +12,28 @@ static const char *TAG = "han";
 
 #define HAN_UART UART_NUM_1
 #define STALE_AFTER_US (60LL * 1000 * 1000)
+// The HAN task wakes at least every 200 ms. If it has not been round its loop for
+// this long, it is stuck (for example waiting for the Matter lock), and the
+// stale detection in the same task cannot react either. Restart: the energy
+// counters are in NVS, and Thread/Matter come back on their own.
+#define HANG_AFTER_US (120LL * 1000 * 1000)
+
+#include <atomic>
+#include <esp_attr.h>
+static std::atomic<int64_t> s_heartbeat{0};
+// Survives the restart, so the reason can be logged after boot (the log buffer does not).
+static RTC_NOINIT_ATTR uint32_t s_hang_marker;
+static constexpr uint32_t kHangMarker = 0x48414E47; // "HANG"
+
+static void hang_check(void *)
+{
+    const int64_t idle = esp_timer_get_time() - s_heartbeat.load();
+    if (idle > HANG_AFTER_US) {
+        ESP_LOGE("han", "HAN task stuck for %lld s. Restarting", idle / 1000000);
+        s_hang_marker = kHangMarker;
+        esp_restart();
+    }
+}
 
 #if CONFIG_HAN_PARITY_EVEN
 static constexpr bool kParityEven = true;
@@ -79,6 +102,7 @@ static void han_task(void *)
     int64_t max_gap_us = 0, max_cb_us = 0;
 
     while (true) {
+        s_heartbeat.store(esp_timer_get_time());
         int n = uart_read_bytes(HAN_UART, buf, sizeof(buf), pdMS_TO_TICKS(200));
         led_set(false);
 
@@ -156,8 +180,20 @@ esp_err_t han_uart_start(han_frame_cb_t frame_cb, han_stale_cb_t stale_cb)
     }
 
     led_init();
+    if (s_hang_marker == kHangMarker) {
+        ESP_LOGW(TAG, "Restarted because the HAN task was stuck for over %lld s", HANG_AFTER_US / 1000000);
+    }
+    s_hang_marker = 0;
     ESP_LOGI(TAG, "HAN: GPIO%d, %d baud, %s%s", CONFIG_HAN_UART_RX_GPIO, CONFIG_HAN_UART_BAUD,
              kParityEven ? "8E1" : "8N1", kInvert ? ", inverted" : "");
 
-    return xTaskCreate(han_task, "han", 6144, nullptr, 5, nullptr) == pdPASS ? ESP_OK : ESP_FAIL;
+    s_heartbeat.store(esp_timer_get_time());
+    if (xTaskCreate(han_task, "han", 6144, nullptr, 5, nullptr) != pdPASS) return ESP_FAIL;
+
+    esp_timer_handle_t t;
+    esp_timer_create_args_t args = {};
+    args.callback = hang_check;
+    args.name = "han_hang";
+    ESP_ERROR_CHECK(esp_timer_create(&args, &t));
+    return esp_timer_start_periodic(t, 10 * 1000000ULL);
 }

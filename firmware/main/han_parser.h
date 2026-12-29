@@ -101,13 +101,16 @@ public:
     size_t frame_len() const { return len_; }
     // Called after a frame has been handled. The closing flag can also be the
     // opening flag of the next frame, so it is kept.
-    void next() { buf_[0] = 0x7E; len_ = 1; expected_ = 0; }
-    void reset() { len_ = 0; expected_ = 0; }
+    void next() { buf_[0] = 0x7E; len_ = 1; expected_ = 0; header_ok_ = false; }
+    void reset() { len_ = 0; expected_ = 0; header_ok_ = false; }
 
 private:
+    int check_header() const;
+
     uint8_t buf_[kMax];
     size_t len_ = 0;
     size_t expected_ = 0;
+    bool header_ok_ = false;
 };
 
 } // namespace han

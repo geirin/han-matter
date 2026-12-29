@@ -20,12 +20,13 @@
 #include "han_uart.h"
 #include "meter_endpoints.h"
 #include "net_tools.h"
+#include "pin_check.h"
 
 static const char *TAG = "app_main";
 
 using namespace esp_matter;
 
-static void button_task(void *)
+[[maybe_unused]] static void button_task(void *)
 {
     const gpio_num_t pin = static_cast<gpio_num_t>(CONFIG_HAN_RESET_BUTTON_GPIO);
     gpio_reset_pin(pin);
@@ -223,7 +224,9 @@ extern "C" void app_main()
     err = meter_endpoints_after_start();
     ABORT_APP_ON_FAILURE(err == ESP_OK, ESP_LOGE(TAG, "Energy cluster setup failed"));
 
+#if CONFIG_HAN_RESET_BUTTON_GPIO >= 0
     xTaskCreate(button_task, "button", 3072, nullptr, 2, nullptr);
+#endif
 
     err = han_uart_start(meter_endpoints_update, meter_endpoints_mark_stale);
     ABORT_APP_ON_FAILURE(err == ESP_OK, ESP_LOGE(TAG, "Could not start the HAN reader"));
