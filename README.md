@@ -32,10 +32,34 @@ The power budget of rev B is based on measurements with a Nordic PPK2, see
 | [hardware/rev-*](hardware) | KiCad boards, JLCPCB files, previews |
 | [hardware/scripts/](hardware/scripts) | Scripts that generate the boards and the production files |
 
-## Quick start
+## Building and flashing
+
+Everything goes through [tools/han-build.sh](tools/han-build.sh), which builds, flashes over USB,
+updates over the network and shows the log. It works on a single machine, and can also split the
+work over up to three machines when that is more practical.
+
+| Role | What it needs | Setting in `tools/han-build.local` |
+|---|---|---|
+| **Workstation** (runs the script) | bash, rsync, curl, nc; IPv6 route to the Thread network for `-o`/`-l`/`-i` | – |
+| **Build host** | ESP-IDF v5.5.5 + esp-matter v1.5 (see [firmware/README.md](firmware)) | `BUILDER` (empty = build on the workstation) |
+| **USB host** (the board is plugged in here) | esptool | `USB_HOST` (empty = USB on the workstation) |
+
+Typical setups:
+
+* **One machine** (Linux, or macOS with ESP-IDF installed): leave `BUILDER` and `USB_HOST` empty.
+* **Build host + workstation:** ESP-IDF and esp-matter take several GB and build best on Linux, so
+  the build can run on a Linux VM or server while you work on a laptop. The script syncs
+  `firmware/` over ssh, builds there and fetches the image.
+* **Separate USB host:** the board is plugged into another machine, for example a Raspberry Pi
+  next to the meter that also keeps a serial log. The script copies the image there and runs
+  esptool over ssh. The workstation is the only machine that needs to reach the others, so the
+  build host and the USB host can be on different networks.
+
+After the first USB flash the USB host is no longer needed: `-o` updates over Thread and `-l`
+shows the log, directly from the workstation.
 
 ```bash
-cp tools/han-build.local.example tools/han-build.local   # build host, OTA token, USB host
+cp tools/han-build.local.example tools/han-build.local   # hosts (optional) and the token
 tools/han-build.sh -u beetle      # first flash over USB
 tools/han-build.sh -l beetle      # log over the network
 tools/han-build.sh -o beetle      # later updates over the network

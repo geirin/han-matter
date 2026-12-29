@@ -1,5 +1,8 @@
 #!/usr/bin/env bash
-# Build the HAN reader firmware on a Linux build host, and flash or update it from this Mac.
+# Build the HAN reader firmware (here or on a Linux build host), and flash or update it.
+#
+# Works on one machine as well: leave BUILDER empty to build in firmware/ here, and USB_HOST empty
+# to flash over USB here. A separate build host and USB host are optional (see README.md).
 #
 #   tools/han-build.sh [options] [board]
 #
@@ -32,9 +35,9 @@ set -euo pipefail
 # --- settings ------------------------------------------------------------------------------
 # Defaults. Put your own values in tools/han-build.local (same variable names); that file is
 # ignored by git, so host names, addresses and the token stay out of the repository.
-BUILDER="user@buildhost"
+BUILDER=""                                            # empty = build here; else e.g. user@buildhost
 REMOTE_DIR="han-matter"                               # firmware dir on the build host (relative to ~)
-REMOTE_ENV=". ~/esp/esp-idf/export.sh >/dev/null && . ~/esp/esp-matter/export.sh >/dev/null"
+REMOTE_ENV=". ~/esp/esp-idf/export.sh >/dev/null && . ~/esp/esp-matter/export.sh >/dev/null"  # ESP-IDF + esp-matter
 LOCAL_DIR="$(cd "$(dirname "$0")/.." && pwd)"         # this repository
 LOCAL_OUT="$HOME/build/han-matter"                           # where the images are copied
 BAUD=460800
@@ -71,7 +74,7 @@ while [[ $# -gt 0 ]]; do
     -p|--port)  port="$2"; shift ;;
     -d|--device) device="$2"; shift ;;
     -f|--force) force=1 ;;
-    -h|--help)  sed -n '2,29p' "$0"; exit 0 ;;
+    -h|--help)  sed -n '2,32p' "$0"; exit 0 ;;
     -*) echo "Unknown option: $1" >&2; exit 1 ;;
     *)  board="${1%.defaults}" ;;
   esac
@@ -136,35 +139,48 @@ fi
 mark_uploaded() { mkdir -p "$LOCAL_OUT"; echo "$current_hash" > "$state_file"; }
 
 # --- sync and build ---------------------------------------------------------------------------
-echo "==> Sync firmware/ to $BUILDER:$REMOTE_DIR"
-rsync -a --exclude '/build*/' --exclude '/managed_components/' --exclude '/sdkconfig' --exclude '/sdkconfig.old' \
-  --exclude '.DS_Store' "$FW/" "$BUILDER:$REMOTE_DIR/"
+# BUILDER empty (or "local"): build in firmware/ on this machine, no ssh or sync.
+if [[ -z "$BUILDER" || "$BUILDER" == local ]]; then
+  local_build=1
+  BDIR="$FW"
+  on_builder() { bash -c "$1"; }
+  builder_bash() { bash -s -- "$@"; }
+else
+  local_build=0
+  BDIR="$REMOTE_DIR"
+  on_builder() { ssh "$BUILDER" "$1"; }
+  builder_bash() { ssh "$BUILDER" bash -s -- "$@"; }
+  echo "==> Sync firmware/ to $BUILDER:$REMOTE_DIR"
+  rsync -a --exclude '/build*/' --exclude '/managed_components/' --exclude '/sdkconfig' --exclude '/sdkconfig.old' \
+    --exclude '.DS_Store' "$FW/" "$BUILDER:$REMOTE_DIR/"
+fi
 
 echo "==> Build $board"
 # The token goes into a defaults file in the board's build directory on the build host only.
 # The sdkconfig is regenerated whenever the defaults (or the token) change.
-ssh "$BUILDER" bash -s -- "$REMOTE_DIR" "$BUILD" "$board" "$NET_TOKEN" <<'REMOTE'
+builder_bash "$BDIR" "$BUILD" "$board" "$NET_TOKEN" <<'REMOTE'
 set -euo pipefail
 dir=$1; build=$2; board=$3; token=$4
-cd ~/"$dir"
+cd ~ && cd "$dir"                 # relative to ~ on a build host, absolute for a local build
 mkdir -p "$build"
 printf 'CONFIG_HAN_NET_TOKEN="%s"\n' "$token" > "$build/sdkconfig.local"
 defaults="sdkconfig.defaults;boards/$board.defaults;$build/sdkconfig.local"
-hash=$(cat sdkconfig.defaults "boards/$board.defaults" "$build/sdkconfig.local" | sha1sum | cut -d' ' -f1)
+hash=$(cat sdkconfig.defaults "boards/$board.defaults" "$build/sdkconfig.local" | shasum | cut -d' ' -f1)
 if [[ ! -f "$build/sdkconfig" || "$(cat "$build/.defaults-hash" 2>/dev/null)" != "$hash" ]]; then
   echo "    (configuration changed: regenerating $build/sdkconfig)"
   rm -f "$build/sdkconfig"
 fi
 REMOTE
-ssh "$BUILDER" "$REMOTE_ENV && cd ~/$REMOTE_DIR && idf.py -B $BUILD -D SDKCONFIG=$BUILD/sdkconfig \
+on_builder "$REMOTE_ENV && cd ~ && cd $(printf %q "$BDIR") && idf.py -B $BUILD -D SDKCONFIG=$BUILD/sdkconfig \
   -D SDKCONFIG_DEFAULTS='sdkconfig.defaults;boards/$board.defaults;$BUILD/sdkconfig.local' build && \
-  cat sdkconfig.defaults boards/$board.defaults $BUILD/sdkconfig.local | sha1sum | cut -d' ' -f1 > $BUILD/.defaults-hash"
+  cat sdkconfig.defaults boards/$board.defaults $BUILD/sdkconfig.local | shasum | cut -d' ' -f1 > $BUILD/.defaults-hash"
 
 [[ "$mode" == build ]] && { echo "==> Built $board"; exit 0; }
 
 echo "==> Fetch the image to $OUT"
 mkdir -p "$OUT"
-rsync -aR "$BUILDER:$REMOTE_DIR/$BUILD/./"{flash_args,han-matter.bin,ota_data_initial.bin,bootloader/bootloader.bin,partition_table/partition-table.bin} "$OUT/"
+if [[ $local_build -eq 1 ]]; then src="$FW/$BUILD/./"; else src="$BUILDER:$REMOTE_DIR/$BUILD/./"; fi
+rsync -aR "$src"{flash_args,han-matter.bin,ota_data_initial.bin,bootloader/bootloader.bin,partition_table/partition-table.bin} "$OUT/"
 
 case "$mode" in
   ota)

@@ -111,9 +111,10 @@ The options are described under `idf.py menuconfig` → **HAN reader**.
 
 ### 3. Build and flash with tools/han-build.sh
 
-[../tools/han-build.sh](../tools/han-build.sh) builds on a Linux build host and flashes or
-updates from the Mac. Copy `tools/han-build.local.example` to `tools/han-build.local` and fill
-in the build host, the OTA token and (optionally) a machine for USB flashing.
+[../tools/han-build.sh](../tools/han-build.sh) builds (on this machine or a build host) and
+flashes or updates. Copy `tools/han-build.local.example` to `tools/han-build.local` and set the
+token, and optionally a build host and a machine for USB flashing. The possible setups are
+described in the [main README](../README.md#building-and-flashing).
 
 ```bash
 tools/han-build.sh beetle              # build only
