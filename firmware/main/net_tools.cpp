@@ -201,12 +201,17 @@ static esp_err_t info_get(httpd_req_t *req)
     const esp_partition_t *running = esp_ota_get_running_partition();
     char addrs[400];
     thread_addresses(addrs, sizeof(addrs));
-    char body[800];
+    // SHA-256 of the ELF, also stored in the image file: lets han-build.sh check that
+    // the device runs exactly the image it uploaded.
+    char sha[65];
+    for (int i = 0; i < 32; i++) snprintf(sha + 2 * i, 3, "%02x", app->app_elf_sha256[i]);
+    char body[900];
     const int n = snprintf(body, sizeof(body),
         "{\"project\":\"%s\",\"version\":\"%s\",\"idf\":\"%s\",\"built\":\"%s %s\",\"partition\":\"%s\","
+        "\"elf_sha256\":\"%s\","
         "\"uptime_s\":%lld,\"reset_reason\":%d,\"free_heap\":%u,\"min_free_heap\":%u,"
         "\"addresses\":[%s]}\n",
-        app->project_name, app->version, app->idf_ver, app->date, app->time, running ? running->label : "?",
+        app->project_name, app->version, app->idf_ver, app->date, app->time, running ? running->label : "?", sha,
         esp_timer_get_time() / 1000000, (int)esp_reset_reason(), (unsigned)esp_get_free_heap_size(),
         (unsigned)esp_get_minimum_free_heap_size(), addrs);
     httpd_resp_set_type(req, "application/json");

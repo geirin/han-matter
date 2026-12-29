@@ -194,7 +194,19 @@ case "$mode" in
   ota)
     need_device
     [[ -n "$NET_TOKEN" ]] || { echo "NET_TOKEN is not set in tools/han-build.local" >&2; exit 1; }
-    size=$(wc -c < "$OUT/han-matter.bin" | tr -d ' ')
+    bin="$OUT/han-matter.bin"
+    size=$(wc -c < "$bin" | tr -d ' ')
+    # The image's app description (esp_app_desc_t) starts at byte 32 of the file:
+    # version at +16, time at +80, date at +96, ELF SHA-256 at +144.
+    bin_str() { dd if="$bin" bs=1 skip="$1" count="$2" 2>/dev/null | tr -d '\0'; }
+    json_str() { sed -n "s/.*\"$1\":\"\([^\"]*\)\".*/\1/p" <<< "$2"; }
+    new_version=$(bin_str 48 32)
+    new_built="$(bin_str 128 16) $(bin_str 112 16)"
+    new_sha=$(od -An -tx1 -j 176 -N 32 "$bin" | tr -d ' \n')
+    old_info=$(curl -sS --fail --max-time 10 -H "X-Token: $NET_TOKEN" "http://$(url_host):$OTA_PORT/info" 2>/dev/null || true)
+    old_part=$(json_str partition "$old_info")
+    echo "==> Uploading version $new_version, built $new_built"
+    [[ -n "$old_info" ]] && echo "    device now runs $(json_str version "$old_info"), built $(json_str built "$old_info"), from ${old_part:-?}"
     echo "==> Update $device over the network ($((size / 1024)) kB; Thread is slow, this takes minutes)"
     curl --fail-with-body -sS --max-time 1800 -H "X-Token: $NET_TOKEN" \
       -H 'Content-Type: application/octet-stream' --data-binary "@$OUT/han-matter.bin" \
@@ -205,7 +217,21 @@ case "$mode" in
       sleep 5
       if info=$(curl -sS --fail --max-time 5 -H "X-Token: $NET_TOKEN" "http://$(url_host):$OTA_PORT/info" 2>/dev/null); then
         echo "$info"
-        exit 0
+        sha=$(json_str elf_sha256 "$info")
+        part=$(json_str partition "$info")
+        if [[ -n "$sha" ]]; then
+          ok=0; [[ "$sha" == "$new_sha" ]] && ok=1
+        else  # firmware without elf_sha256 in /info
+          ok=0; [[ "$(json_str version "$info")" == "$new_version" && "$(json_str built "$info")" == "$new_built" ]] && ok=1
+        fi
+        if [[ $ok -eq 1 ]]; then
+          echo "==> OK: the device runs the uploaded image ($new_version, built $new_built, ${part:-?})"
+          echo "    It is marked valid once it is attached to Thread; otherwise it rolls back after 5 minutes."
+          exit 0
+        fi
+        echo "==> WRONG IMAGE: the device runs $(json_str version "$info"), built $(json_str built "$info"), from ${part:-?}." >&2
+        [[ -n "$old_part" && "$part" == "$old_part" ]] && echo "    Same partition as before: the new image did not boot and was rolled back. Check the log (-l)." >&2
+        exit 1
       fi
     done
     echo "No answer after 200 s. Check the log (-l). A failed new image rolls back after 5 minutes." >&2
