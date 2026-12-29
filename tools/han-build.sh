@@ -97,7 +97,7 @@ need_device() {
   [[ -n "$device" ]] && return
   echo "No device address. Set DEVICE_${board//-/_} in tools/han-build.local or use -d." >&2
   echo "Use the device's fd.. address that is not inside the Thread mesh prefix: from Home Assistant" >&2
-  echo "(Matter Server), or from the log line 'Thread addresses ...' after joining Thread." >&2
+  echo "(Matter Server), or from the log line 'Thread address ...' after joining Thread." >&2
   exit 1
 }
 

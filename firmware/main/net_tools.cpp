@@ -49,7 +49,11 @@ static int log_vprintf(const char *fmt, va_list args)
     if (!xPortInIsrContext()) {
         char line[200];                                                   // logger stacks can be small
         int n = vsnprintf(line, sizeof(line), fmt, copy);
-        if (n > 0) ring_append(line, n < (int)sizeof(line) ? n : sizeof(line) - 1);
+        if (n >= (int)sizeof(line)) {                                     // cut: mark it, keep the line end
+            n = sizeof(line) - 1;
+            memcpy(line + n - 4, "...\n", 4);
+        }
+        if (n > 0) ring_append(line, n);
     }
     va_end(copy);
     return r;
@@ -179,10 +183,15 @@ static size_t thread_addresses(char *out, size_t max)
 
 void net_tools_log_addresses()
 {
-    char addrs[400];
-    thread_addresses(addrs, sizeof(addrs));
-    ESP_LOGI(TAG, "Thread addresses %s. Log: port %d, info/OTA: port %d", addrs, CONFIG_HAN_LOG_PORT,
-             CONFIG_HAN_OTA_PORT);
+    // One line per address, so the lines stay short enough for the log buffer.
+    esp_openthread_lock_acquire(portMAX_DELAY);
+    otInstance *ot = esp_openthread_get_instance();
+    for (const otNetifAddress *a = ot ? otIp6GetUnicastAddresses(ot) : nullptr; a; a = a->mNext) {
+        char s[OT_IP6_ADDRESS_STRING_SIZE];
+        otIp6AddressToString(&a->mAddress, s, sizeof(s));
+        ESP_LOGI(TAG, "Thread address %s", s);
+    }
+    esp_openthread_lock_release();
 }
 
 static bool http_token_ok(httpd_req_t *req)

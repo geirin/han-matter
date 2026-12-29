@@ -14,6 +14,8 @@
 #include <nvs_flash.h>
 #include <openthread/platform/radio.h>
 
+#include <lib/support/logging/CHIPLogging.h>
+
 #include <app_openthread_config.h>
 #include <common_macros.h>
 
@@ -173,8 +175,23 @@ static esp_err_t app_attribute_update_cb(attribute::callback_type_t, uint16_t, u
     return ESP_OK; // the device has no writable attributes
 }
 
+// CHIP's ESP32 log backend prints its prefix and line end with printf, around the
+// message. Those parts bypass esp_log, so the network log got CHIP messages without
+// prefix or newline, run together. Send the whole line through esp_log instead.
+static void chip_log(const char *module, uint8_t category, const char *msg, va_list args)
+{
+    char text[160];
+    vsnprintf(text, sizeof(text), msg, args);
+    const esp_log_level_t level = category == chip::Logging::kLogCategory_Error      ? ESP_LOG_ERROR
+                                  : category == chip::Logging::kLogCategory_Progress ? ESP_LOG_INFO
+                                                                                     : ESP_LOG_DEBUG;
+    const char letter = level == ESP_LOG_ERROR ? 'E' : level == ESP_LOG_INFO ? 'I' : 'D';
+    esp_log_write(level, "chip", "%c (%lu) chip[%s]: %s\n", letter, (unsigned long)esp_log_timestamp(), module, text);
+}
+
 extern "C" void app_main()
 {
+    chip::Logging::SetLogRedirectCallback(chip_log);
     net_log_capture_start();   // keep the boot log for the network log
     check_pending_verify();
 

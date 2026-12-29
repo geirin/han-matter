@@ -157,7 +157,7 @@ it is mounted, without USB (`main/net_tools.*`):
 * **Address:** use the device's IPv6 address in the border router's OMR prefix (the one that is
   routable from the local network, not the mesh-local `fd..` addresses). Home Assistant shows it in
   Matter Server, and the device logs all its addresses after joining Thread
-  (`Thread addresses ...`). Put it in `tools/han-build.local` as `DEVICE_<board>`. The Mac needs a
+  (`Thread address ...`, one line per address). Put it in `tools/han-build.local` as `DEVICE_<board>`. The Mac needs a
   route to that prefix through the border router (check with `ping6`).
 * **Token:** the log, `/info` and `/ota` all need `CONFIG_HAN_NET_TOKEN`; without it they are
   disabled. `han-build.sh` writes it into the build directory on the build host from `NET_TOKEN`
