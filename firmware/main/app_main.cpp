@@ -19,6 +19,7 @@
 #include <app_openthread_config.h>
 #include <common_macros.h>
 
+#include "diag_faults.h"
 #include "han_uart.h"
 #include "meter_endpoints.h"
 #include "net_tools.h"
@@ -222,6 +223,7 @@ extern "C" void app_main()
 
     err = meter_endpoints_create(node);
     ABORT_APP_ON_FAILURE(err == ESP_OK, ESP_LOGE(TAG, "Could not create the endpoints"));
+    if (diag_faults_create(node) != ESP_OK) ESP_LOGE(TAG, "Could not add the fault attribute");
 
 #if CHIP_DEVICE_CONFIG_ENABLE_THREAD
     esp_openthread_platform_config_t ot_config = {
@@ -234,6 +236,7 @@ extern "C" void app_main()
 
     err = esp_matter::start(app_event_cb);
     ABORT_APP_ON_FAILURE(err == ESP_OK, ESP_LOGE(TAG, "Matter start failed: %d", err));
+    diag_faults_start();
 
     err = net_tools_start();
     if (err != ESP_OK) ESP_LOGE(TAG, "Network log/OTA could not start");

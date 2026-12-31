@@ -180,6 +180,23 @@ it is mounted, without USB (`main/net_tools.*`):
 * **Power:** an update keeps the radio busy for minutes. On the HAN-powered board the receiver
   dominates (about 60 mA), so it stays within the budget, but test it on the bench first.
 
+## Faults in Home Assistant
+
+The device reports problems in the Matter General Diagnostics attribute
+ActiveHardwareFaults (`main/diag_faults.*`). Home Assistant 2026.7 and later shows it as
+the diagnostic sensor "Active hardware faults", disabled by default: enable it on the
+device page (after an update that adds it, run Interview in Matter Server first).
+
+| Fault | Reported as | When |
+|---|---|---|
+| No HAN data | Sensor | no valid frame for 60 s; cleared by the next one |
+| Many invalid frames | Unspecified | 10 or more in the last 60 minutes |
+| Low free heap | Unspecified | minimum free heap since boot below 100 kB (normal: about 225 kB); stays until restart |
+| Restarted after a hang | Unspecified | for an hour after the HAN task watchdog restarted the device |
+
+Each change is logged (`faults:` lines), and `/info` has the bits in `faults`. A fault is
+the signal to start the network log and look closer.
+
 ## Adding it to Home Assistant
 
 Prerequisites: the Matter integration is installed, you have a Thread border
@@ -238,6 +255,7 @@ one frame per line). It has been tested against the Aidon samples in the
 | `main/meter_endpoints.*` | Matter endpoints and clusters, value updates, stored energy counters |
 | `main/CHIPProjectConfig.h` | Vendor and product name, hardware version |
 | `main/net_tools.*` | Log server, `/info` and `/ota` over the network |
+| `main/diag_faults.*` | Faults in Matter General Diagnostics (shown in Home Assistant as "Active hardware faults") |
 | `main/energy_guard.h` | Holds back energy counter readings that go down or jump, until the next reading confirms them |
 | `main/pin_check.h` | Build-time checks of the pin settings (clashes, USB, flash and antenna pins) |
 | `main/app_main.cpp` | Startup, Thread setup, transmit power, antenna, rollback, factory reset button |

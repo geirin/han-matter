@@ -1,4 +1,5 @@
 #include "net_tools.h"
+#include "diag_faults.h"
 
 #include <cstdio>
 #include <cstring>
@@ -226,11 +227,11 @@ static esp_err_t info_get(httpd_req_t *req)
     const int n = snprintf(body, sizeof(body),
         "{\"project\":\"%s\",\"version\":\"%s\",\"git\":\"%s\",\"idf\":\"%s\",\"built\":\"%s %s\",\"partition\":\"%s\","
         "\"elf_sha256\":\"%s\","
-        "\"uptime_s\":%lld,\"reset_reason\":%d,\"free_heap\":%u,\"min_free_heap\":%u,"
+        "\"uptime_s\":%lld,\"reset_reason\":%d,\"free_heap\":%u,\"min_free_heap\":%u,\"faults\":%u,"
         "\"addresses\":[%s]}\n",
         app->project_name, app->version, HAN_GIT_VERSION, app->idf_ver, app->date, app->time, running ? running->label : "?", sha,
         esp_timer_get_time() / 1000000, (int)esp_reset_reason(), (unsigned)esp_get_free_heap_size(),
-        (unsigned)esp_get_minimum_free_heap_size(), addrs);
+        (unsigned)esp_get_minimum_free_heap_size(), (unsigned)diag_faults_mask(), addrs);
     httpd_resp_set_type(req, "application/json");
     return httpd_resp_send(req, body, n);
 }

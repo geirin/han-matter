@@ -234,8 +234,13 @@ case "$mode" in
     new_sha=$(od -An -tx1 -j 176 -N 32 "$bin" | tr -d ' \n')
     old_info=$(curl -sS --fail --max-time 10 -H "X-Token: $NET_TOKEN" "http://$(url_host):$OTA_PORT/info" 2>/dev/null || true)
     old_part=$(json_str partition "$old_info")
-    echo "==> Uploading version $new_version, built $new_built"
-    [[ -n "$old_info" ]] && echo "    device now runs $(json_str version "$old_info"), built $(json_str built "$old_info"), from ${old_part:-?}"
+    # The build time in the image is only updated when ESP-IDF recompiles esp_app_desc.c,
+    # so it is not shown; the ELF SHA-256 identifies the build.
+    echo "==> Uploading version $new_version, git $git_ver, image ${new_sha:0:12}"
+    if [[ -n "$old_info" ]]; then
+      old_sha=$(json_str elf_sha256 "$old_info")
+      echo "    device now runs $(json_str version "$old_info"), git $(json_str git "$old_info"), image ${old_sha:0:12}, from ${old_part:-?}"
+    fi
     echo "==> Update $device over the network ($((size / 1024)) kB; Thread is slow, this takes minutes)"
     curl --fail-with-body -sS --max-time 1800 -H "X-Token: $NET_TOKEN" \
       -H 'Content-Type: application/octet-stream' --data-binary "@$OUT/han-matter.bin" \
@@ -254,11 +259,11 @@ case "$mode" in
           ok=0; [[ "$(json_str version "$info")" == "$new_version" && "$(json_str built "$info")" == "$new_built" ]] && ok=1
         fi
         if [[ $ok -eq 1 ]]; then
-          echo "==> OK: the device runs the uploaded image ($new_version, git $(json_str git "$info"), ${part:-?})"
+          echo "==> OK: the device runs the uploaded image ($new_version, git $(json_str git "$info"), image ${new_sha:0:12}, ${part:-?})"
           echo "    It is marked valid once it is attached to Thread; otherwise it rolls back after 5 minutes."
           exit 0
         fi
-        echo "==> WRONG IMAGE: the device runs $(json_str version "$info"), built $(json_str built "$info"), from ${part:-?}." >&2
+        echo "==> WRONG IMAGE: the device runs $(json_str version "$info"), git $(json_str git "$info"), image ${sha:0:12}, from ${part:-?}." >&2
         [[ -n "$old_part" && "$part" == "$old_part" ]] && echo "    Same partition as before: the new image did not boot and was rolled back. Check the log (-l)." >&2
         exit 1
       fi

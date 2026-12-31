@@ -1,4 +1,5 @@
 #include "han_uart.h"
+#include "diag_faults.h"
 
 #include <driver/gpio.h>
 #include <driver/uart.h>
@@ -17,6 +18,11 @@ static const char *TAG = "han";
 // stale detection in the same task cannot react either. Restart: the energy
 // counters are in NVS, and Thread/Matter come back on their own.
 #define HANG_AFTER_US (120LL * 1000 * 1000)
+// Fault limits (diag_faults.h): invalid frames in the last 60 minutes, and the lowest
+// free heap since boot. A normal day has no invalid frames at all. The Beetle has about
+// 225 kB minimum free heap in normal use, so 100 kB catches a leak long before it matters.
+#define BAD_FRAMES_PER_HOUR 10
+#define LOW_HEAP_BYTES (100 * 1024)
 
 #include <atomic>
 #include <esp_attr.h>
@@ -100,6 +106,8 @@ static void han_task(void *)
     int64_t stat_start = esp_timer_get_time(), prev_ok = 0;
     uint32_t stat_ok = 0, stat_bad = 0;
     int64_t max_gap_us = 0, max_cb_us = 0;
+    uint16_t bad_per_minute[60] = {}; // invalid frames per minute, the last hour
+    int minute = 0;
 
     while (true) {
         s_heartbeat.store(esp_timer_get_time());
@@ -128,6 +136,7 @@ static void han_task(void *)
             last_ok = esp_timer_get_time();
             if (prev_ok && last_ok - prev_ok > max_gap_us) max_gap_us = last_ok - prev_ok;
             prev_ok = last_ok;
+            if (stale) diag_fault_set(DiagFault::NoHanData, false);
             stale = false;
             log_data(d);
             const int64_t t0 = esp_timer_get_time();
@@ -144,6 +153,18 @@ static void han_task(void *)
                      static_cast<unsigned long>(stat_ok), static_cast<unsigned long>(stat_bad),
                      max_gap_us / 1000, max_cb_us / 1000);
             stat_start = esp_timer_get_time();
+            bad_per_minute[minute] = stat_bad > 0xFFFF ? 0xFFFF : stat_bad;
+            minute = (minute + 1) % 60;
+            uint32_t bad_hour = 0;
+            for (uint16_t b : bad_per_minute) bad_hour += b;
+            diag_fault_set(DiagFault::BadFrames, bad_hour >= BAD_FRAMES_PER_HOUR);
+            const size_t min_heap = esp_get_minimum_free_heap_size();
+            if (min_heap < LOW_HEAP_BYTES) {
+                if (!(diag_faults_mask() & (1u << static_cast<int>(DiagFault::LowHeap)))) {
+                    ESP_LOGW(TAG, "Minimum free heap since boot: %u bytes", static_cast<unsigned>(min_heap));
+                }
+                diag_fault_set(DiagFault::LowHeap, true); // the minimum only goes down: stays until restart
+            }
             stat_ok = stat_bad = 0;
             max_gap_us = max_cb_us = 0;
         }
@@ -153,6 +174,7 @@ static void han_task(void *)
             ESP_LOGW(TAG, "No valid data for 60 s. Is the HAN port enabled, and is RX connected to GPIO%d?",
                      CONFIG_HAN_UART_RX_GPIO);
             if (s_stale_cb) s_stale_cb();
+            diag_fault_set(DiagFault::NoHanData, true);
         }
     }
 }
@@ -182,6 +204,7 @@ esp_err_t han_uart_start(han_frame_cb_t frame_cb, han_stale_cb_t stale_cb)
     led_init();
     if (s_hang_marker == kHangMarker) {
         ESP_LOGW(TAG, "Restarted because the HAN task was stuck for over %lld s", HANG_AFTER_US / 1000000);
+        diag_fault_pulse(DiagFault::HangRestart, 3600);
     }
     s_hang_marker = 0;
     ESP_LOGI(TAG, "HAN: GPIO%d, %d baud, %s%s", CONFIG_HAN_UART_RX_GPIO, CONFIG_HAN_UART_BAUD,
